@@ -123,6 +123,7 @@ def init_scan_db():
             CREATE TABLE IF NOT EXISTS scans (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER,
+                file_count INTEGER DEFAULT 0,
                 target TEXT NOT NULL,
                 status TEXT NOT NULL,
                 total_findings INTEGER DEFAULT 0,
@@ -137,18 +138,21 @@ def init_scan_db():
         columns = {row[1] for row in conn.execute("PRAGMA table_info(scans)")}
         if "user_id" not in columns:
             conn.execute("ALTER TABLE scans ADD COLUMN user_id INTEGER")
+        if "file_count" not in columns:
+            conn.execute("ALTER TABLE scans ADD COLUMN file_count INTEGER DEFAULT 0")
 
 
 def save_scan_record(record, user_id=None):
     with scan_db() as conn:
         cursor = conn.execute("""
             INSERT INTO scans (
-                user_id, target, status, total_findings, severity_counts,
+                user_id, file_count, target, status, total_findings, severity_counts,
                 findings, scan_started, scan_finished,
                 duration_seconds, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             user_id,
+            int(record.get("file_count", 0)),
             record.get("target", ""),
             record.get("status", "completed"),
             int(record.get("total_findings", 0)),
@@ -742,6 +746,7 @@ def create_file_scan_history():
         "target": target,
         "status": "completed",
         "total_findings": max(0, int(payload.get("total_findings", 0))),
+        "file_count": max(0, int(payload.get("file_count", 0))),
         "severity_counts": payload.get("severity_counts", {}),
         "findings": [],
         "scan_started": payload.get("scan_started") or datetime_iso(),
