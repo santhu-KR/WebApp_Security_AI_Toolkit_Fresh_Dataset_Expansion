@@ -122,6 +122,7 @@ def init_scan_db():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS scans (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
                 target TEXT NOT NULL,
                 status TEXT NOT NULL,
                 total_findings INTEGER DEFAULT 0,
@@ -133,17 +134,21 @@ def init_scan_db():
                 error TEXT
             )
         """)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(scans)")}
+        if "user_id" not in columns:
+            conn.execute("ALTER TABLE scans ADD COLUMN user_id INTEGER")
 
 
-def save_scan_record(record):
+def save_scan_record(record, user_id=None):
     with scan_db() as conn:
         cursor = conn.execute("""
             INSERT INTO scans (
-                target, status, total_findings, severity_counts,
+                user_id, target, status, total_findings, severity_counts,
                 findings, scan_started, scan_finished,
                 duration_seconds, error
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
+            user_id,
             record.get("target", ""),
             record.get("status", "completed"),
             int(record.get("total_findings", 0)),
@@ -637,6 +642,7 @@ def calculate_severity_counts(findings):
 
 
 @app.post("/api/scan")
+@require_auth
 def run_website_scan():
     if scan_website is None:
         return jsonify({
@@ -677,7 +683,7 @@ def run_website_scan():
             "error": None
         }
 
-        scan_id = save_scan_record(record)
+        scan_id = save_scan_record(record, g.user["uid"])
 
         return jsonify({
             "success": True,
@@ -708,7 +714,7 @@ def run_website_scan():
         }
 
         try:
-            save_scan_record(record)
+            save_scan_record(record, g.user["uid"])
         except Exception:
             pass
 
@@ -727,7 +733,28 @@ def datetime_iso():
 # =========================================================
 # SCAN HISTORY
 # =========================================================
+@app.post("/api/scans")
+@require_auth
+def create_file_scan_history():
+    payload = request.get_json(silent=True) or {}
+    target = str(payload.get("target", "Source-code project"))[:500]
+    record = {
+        "target": target,
+        "status": "completed",
+        "total_findings": max(0, int(payload.get("total_findings", 0))),
+        "severity_counts": payload.get("severity_counts", {}),
+        "findings": [],
+        "scan_started": payload.get("scan_started") or datetime_iso(),
+        "scan_finished": payload.get("scan_finished") or datetime_iso(),
+        "duration_seconds": max(0.0, float(payload.get("duration_seconds", 0))),
+        "error": None,
+    }
+    scan_id = save_scan_record(record, g.user["uid"])
+    return jsonify({"success": True, "scan_id": scan_id}), 201
+
+
 @app.get("/api/scans")
+@require_auth
 def get_scan_history():
     limit = request.args.get("limit", "50")
 
@@ -738,8 +765,8 @@ def get_scan_history():
 
     with scan_db() as conn:
         rows = conn.execute(
-            "SELECT * FROM scans ORDER BY id DESC LIMIT ?",
-            (limit,)
+            "SELECT * FROM scans WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            (g.user["uid"], limit)
         ).fetchall()
 
     history = []
@@ -759,11 +786,12 @@ def get_scan_history():
 
 
 @app.get("/api/scans/<int:scan_id>")
+@require_auth
 def get_scan_details(scan_id):
     with scan_db() as conn:
         row = conn.execute(
-            "SELECT * FROM scans WHERE id=?",
-            (scan_id,)
+            "SELECT * FROM scans WHERE id=? AND user_id=?",
+            (scan_id, g.user["uid"])
         ).fetchone()
 
     if not row:
@@ -783,9 +811,10 @@ def get_scan_details(scan_id):
 
 
 @app.delete("/api/scans")
+@require_auth
 def delete_scan_history():
     with scan_db() as conn:
-        conn.execute("DELETE FROM scans")
+        conn.execute("DELETE FROM scans WHERE user_id=?", (g.user["uid"],))
     return jsonify({"success": True, "message": "Scan history cleared."})
 
 
